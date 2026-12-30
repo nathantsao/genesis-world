@@ -108,7 +108,7 @@ def test_switching(backend, order, monkeypatch):
 def _basic_sim_child(args: list[str]):
     """Child process: init genesis, build a scene, step, destroy."""
     parser = argparse.ArgumentParser()
-    parser.add_argument("--backend", type=str, choices=["cpu", "gpu"], default="cpu")
+    parser.add_argument("--backend", type=str, choices=["cpu", "gpu", "xpu"], default="cpu")
     args = parser.parse_args(args)
 
     backend = getattr(gs.constants.backend, args.backend)
@@ -136,7 +136,7 @@ def _basic_sim_child(args: list[str]):
 
 
 @pytest.mark.parametrize("backend", [None])
-@pytest.mark.parametrize("test_backend", ["cpu"])
+@pytest.mark.parametrize("test_backend", ["cpu", "xpu"])
 @pytest.mark.parametrize("use_ndarray", [False, True])
 def test_basic_sim_subprocess(test_backend: str, use_ndarray: bool):
     cmd_line = [

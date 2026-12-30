@@ -8,7 +8,7 @@ import psutil
 
 # This module is launched as a standalone script ('python tests/monitor_test_mem.py'), so its own directory is
 # on sys.path and 'gpu_info' is imported as a top-level module rather than through the 'tests' package.
-from gpu_info import detect_gpu_backend
+from gpu_info import IntelBackend, detect_gpu_backend
 
 
 CHECK_INTERVAL = 2.0
@@ -89,7 +89,7 @@ def main() -> None:
     args = parser.parse_args()
 
     gpu_backend = detect_gpu_backend()
-    if gpu_backend is None:
+    if gpu_backend is None or isinstance(gpu_backend, IntelBackend):
         raise RuntimeError("No supported GPU backend available.")
 
     max_mem_by_test = defaultdict(int)

@@ -301,6 +301,8 @@ def get_device(backend: gs.constants.backend, device_idx: int | None = None):
                 backend = gs.amdgpu
             else:  # torch.version.cuda:
                 backend = gs.cuda
+        elif torch.xpu.is_available():
+            backend = gs.xpu
         elif sys.platform == "darwin":
             backend = gs.metal
         else:
@@ -317,6 +319,17 @@ def get_device(backend: gs.constants.backend, device_idx: int | None = None):
             device_idx = torch.cuda.current_device()
         device = torch.device("cuda", device_idx)
         device_property = torch.cuda.get_device_properties(device)
+        device_name = device_property.name
+        total_mem = device_property.total_memory / 1024**3
+    elif backend == gs.xpu:
+        if not torch.xpu.is_available():
+            gs.raise_exception("Torch device 'xpu' not available for backend 'xpu'.")
+        if not hasattr(qd, "xpu"):
+            gs.raise_exception("Quadrants build without XPU support.")
+        if device_idx is None:
+            device_idx = torch.xpu.current_device()
+        device = torch.device("xpu", device_idx)
+        device_property = torch.xpu.get_device_properties(device)
         device_name = device_property.name
         total_mem = device_property.total_memory / 1024**3
     elif backend == gs.metal:

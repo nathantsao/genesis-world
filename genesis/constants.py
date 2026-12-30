@@ -232,6 +232,7 @@ class backend(IntEnum):
     cuda = 2
     amdgpu = 3
     metal = 4
+    xpu = 5
 
     def __format__(self, format_spec):
         return f"gs.{self.name}"

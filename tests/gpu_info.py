@@ -1,14 +1,12 @@
 """Cross-vendor GPU information for the test infrastructure.
 
-Each backend queries the GPUs through the vendor management library - NVIDIA Management Library (NVML) via
-nvidia-ml-py for NVIDIA, AMD SMI (amdsmi) for AMD - rather than parsing command-line tools or reading the
-driver proc/sysfs interface. The management libraries reach the devices through the same driver path as the
-compute runtime, so they report the GPUs actually allocated to the current process even inside a container
-whose proc/sysfs interface does not reflect that allocation (e.g. an attached or namespaced container). The
-management libraries are optional dependencies, so they are imported lazily and each backend is gated on
-is_available().
+Each backend queries the GPUs through an optional vendor management library loaded on demand: NVIDIA Management
+Library (NVML) via nvidia-ml-py, AMD SMI (amdsmi), or Level Zero Sysman via pyzes. The management inventory can include
+devices outside the compute runtime's visibility mask.
 """
 
+import ctypes
+import sys
 import warnings
 from abc import ABC, abstractmethod
 from typing import ClassVar
@@ -31,8 +29,8 @@ class GpuBackend(ABC):
         """Number of GPUs visible to the current process."""
 
     @abstractmethod
-    def get_device_vram_mib(self) -> tuple[int, ...]:
-        """Total VRAM in MiB of each visible GPU, ordered by device index."""
+    def get_device_vram_mib(self) -> tuple[int | None, ...]:
+        """Total VRAM in MiB by device index, or None for shared or unknown capacity."""
 
     @abstractmethod
     def get_device_index_from_uuid(self, device_uuid: str) -> int:
@@ -178,6 +176,74 @@ class AmdBackend(GpuBackend):
         return usage
 
 
+class IntelBackend(GpuBackend):
+    """Intel backend backed by Level Zero Sysman through pyzes."""
+
+    name: ClassVar[str] = "xpu"
+
+    @classmethod
+    def is_available(cls) -> bool:
+        # pyzes raises a bare Exception instead of OSError when the Level Zero loader is missing on Windows.
+        if sys.platform != "linux":
+            return False
+        try:
+            return cls().get_device_count() > 0
+        except (ImportError, OSError):
+            return False
+
+    def __init__(self):
+        import pyzes
+
+        result = pyzes.zesInit(0)
+        if result != 0:
+            raise OSError(f"zesInit failed with Level Zero result {result}.")
+        self._pyzes = pyzes
+        handles_by_pci_bdf = {}
+        for driver in self._enumerate(pyzes.zesDriverGet, pyzes.zes_driver_handle_t):
+            for handle in self._enumerate(pyzes.zesDeviceGet, pyzes.zes_device_handle_t, driver):
+                pci = pyzes.zes_pci_properties_t(stype=pyzes.ZES_STRUCTURE_TYPE_PCI_PROPERTIES)
+                if pyzes.zesDevicePciGetProperties(handle, ctypes.byref(pci)) != 0:
+                    continue
+                address = pci.address
+                pci_bdf = f"{address.domain:04x}:{address.bus:02x}:{address.device:02x}.{address.function:x}"
+                handles_by_pci_bdf[pci_bdf] = handle
+        # Ordered by PCI address so device indices are stable across processes.
+        self._handles = tuple(handles_by_pci_bdf[pci_bdf] for pci_bdf in sorted(handles_by_pci_bdf))
+
+    def get_device_count(self) -> int:
+        return len(self._handles)
+
+    def get_device_vram_mib(self) -> tuple[int | None, ...]:
+        pyzes = self._pyzes
+        devices_vram_mib = []
+        for handle in self._handles:
+            total_size = 0
+            for module in self._enumerate(pyzes.zesDeviceEnumMemoryModules, pyzes.zes_mem_handle_t, handle):
+                props = pyzes.zes_mem_properties_t(stype=pyzes.ZES_STRUCTURE_TYPE_MEM_PROPERTIES)
+                if pyzes.zesMemoryGetProperties(module, ctypes.byref(props)) != 0:
+                    continue
+                if props.location == pyzes.ZES_MEM_LOC_DEVICE:
+                    total_size += props.physicalSize
+            devices_vram_mib.append((total_size >> 20) or None)
+        return tuple(devices_vram_mib)
+
+    def get_device_index_from_uuid(self, device_uuid: str) -> int:
+        raise NotImplementedError(f"{self.name} does not support device lookup by UUID.")
+
+    def get_per_process_vram_mib(self) -> dict[int, int]:
+        raise NotImplementedError(f"{self.name} does not support per-process GPU memory monitoring.")
+
+    @staticmethod
+    def _enumerate(query, handle_type, *parents):
+        count = ctypes.c_uint32()
+        if query(*parents, ctypes.byref(count), None) != 0 or count.value == 0:
+            return ()
+        handles = (handle_type * count.value)()
+        if query(*parents, ctypes.byref(count), handles) != 0:
+            return ()
+        return handles[: count.value]
+
+
 def detect_gpu_backend() -> GpuBackend | None:
     """Return a fresh instance of the first available GPU backend, or None when no GPU backend is usable.
 
@@ -185,7 +251,7 @@ def detect_gpu_backend() -> GpuBackend | None:
     which keeps the backend valid in forked children (pytest-forked runs every test in one) where the parent's
     session and device handles would be stale.
     """
-    backend_classes = (NvidiaBackend, AmdBackend)
+    backend_classes = (NvidiaBackend, AmdBackend, IntelBackend)
     available_backends = [backend_cls for backend_cls in backend_classes if backend_cls.is_available()]
 
     if not available_backends:

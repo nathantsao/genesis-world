@@ -669,6 +669,22 @@ def test_mesh_inertial_properties():
 
 
 @pytest.mark.required
+def test_convex_hull_of_nearly_coplanar_points():
+    # Points scattered around the faces of a cube by about the coplanarity tolerance of the hull, so that rounding
+    # decides which faces each point sees
+    axis = np.linspace(-1.0, 1.0, 4)
+    grid = np.stack(np.meshgrid(axis, axis, axis), axis=-1).reshape((-1, 3))
+    verts = grid[np.abs(grid).max(axis=1) == 1.0]
+    verts = verts + 3e-10 * np.random.default_rng(35).standard_normal(verts.shape)
+
+    hull = trimesh.Trimesh(verts, mu.get_convex_hull_faces(verts), process=False)
+
+    hull.remove_unreferenced_vertices()
+    assert hull.is_watertight
+    assert_allclose(hull.volume, 8.0, tol=1e-6)
+
+
+@pytest.mark.required
 def test_mesh_wall_thickness():
     WALL = 5e-4
     FIN = 2e-3

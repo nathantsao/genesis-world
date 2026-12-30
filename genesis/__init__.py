@@ -139,7 +139,7 @@ def init(
     if backend is None and debug:
         backend_candidates = [_gs_backend.cpu]
     elif backend is None or backend == _gs_backend.gpu:
-        backend_candidates = [_gs_backend.cuda, _gs_backend.amdgpu, _gs_backend.metal, _gs_backend.cpu]
+        backend_candidates = [_gs_backend.cuda, _gs_backend.amdgpu, _gs_backend.xpu, _gs_backend.metal, _gs_backend.cpu]
     else:
         backend_candidates = [backend]
     while backend_candidates:
@@ -169,6 +169,7 @@ def init(
         _gs_backend.cpu: ("CPU", (2, 8)),
         _gs_backend.cuda: ("NVIDIA GPU", (2, 8)),
         _gs_backend.amdgpu: ("AMD GPU", (2, 11)),
+        _gs_backend.xpu: ("Intel XPU", (2, 8)),
         _gs_backend.metal: ("Apple Metal", (2, 12)),
     }
     backend_name, (major, minor) = torch_requirements[backend]

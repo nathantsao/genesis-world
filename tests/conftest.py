@@ -30,7 +30,7 @@ from _pytest.mark.structures import ParameterSet
 from PIL import Image
 from syrupy.extensions.image import PNGImageSnapshotExtension
 
-from tests.gpu_info import detect_gpu_backend
+from tests.gpu_info import IntelBackend, detect_gpu_backend
 
 # Determine whether EGL driver is available, which is what backs pyglet's own headless mode
 has_egl = True
@@ -276,7 +276,7 @@ def is_mem_monitoring_supported():
         return False, "mem-monitoring only supported on linux"
 
     backend = detect_gpu_backend()
-    if backend is not None:
+    if backend is not None and not isinstance(backend, IntelBackend):
         return True, None
 
     return False, "no supported GPU backend detected"
@@ -462,6 +462,8 @@ def _get_gpu_indices():
 
     if sys.platform == "linux":
         backend = detect_gpu_backend()
+        if isinstance(backend, IntelBackend):
+            return ()
         if backend is not None:
             device_count = backend.get_device_count()
             if device_count > 0:
@@ -487,7 +489,7 @@ def _torch_get_gpu_idx(device):
     device_uuid = str(torch.cuda.get_device_properties(device).uuid)
 
     backend = detect_gpu_backend()
-    if backend is None:
+    if backend is None or isinstance(backend, IntelBackend):
         return -1
 
     return backend.get_device_index_from_uuid(device_uuid)
@@ -550,28 +552,26 @@ def pytest_xdist_auto_num_workers(config):
         vram_memory = ram_memory
     else:
         # Cannot rely on 'torch' because this would force loading devices before configuring CUDA device visibility
-        devices_vram_memory = None
         backend = detect_gpu_backend()
-        if backend is not None:
-            devices_vram_memory = backend.get_device_vram_mib()
+        if isinstance(backend, IntelBackend) and config.getoption("--backend") not in (None, "gpu"):
+            backend = None
 
-        if devices_vram_memory:
+        if isinstance(backend, IntelBackend):
+            # Intel workers share a GPU until worker affinity is assigned.
+            num_gpus = 1
+            vram_memory = min(
+                vram_mib / 1024 if vram_mib is not None else ram_memory for vram_mib in backend.get_device_vram_mib()
+            )
+        elif backend is not None and (devices_vram_memory := backend.get_device_vram_mib()):
             assert len(set(devices_vram_memory)) == 1, "Heterogeneous GPU devices not supported."
+            device_vram_mib = devices_vram_memory[0]
+            assert device_vram_mib is not None
             num_gpus = len(devices_vram_memory)
-            vram_memory = sum(devices_vram_memory) / 1024
+            vram_memory = num_gpus * device_vram_mib / 1024
         else:
-            # FIXME: There is no easy way for Intel ARC device. Ignore device visibility issue for now...
-            if torch.xpu.is_available():
-                num_gpus = torch.xpu.device_count()
-                vram_memory = 0.0
-                for device_idx in range(num_gpus):
-                    device = torch.device("xpu", device_idx)
-                    device_property = torch.cuda.get_device_properties(device)
-                    vram_memory += device_property.total_memory / 1024**3
-            else:
-                # Ignore VRAM if no GPU is available
-                num_gpus = 0
-                vram_memory = float("inf")
+            # Ignore VRAM if no GPU is available
+            num_gpus = 0
+            vram_memory = float("inf")
 
     # Compute the default number of workers based on available RAM, VRAM, and number of physical cores
     if sys.platform == "darwin":

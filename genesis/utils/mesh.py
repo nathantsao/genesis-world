@@ -330,16 +330,17 @@ def get_solid_surface_defect(verts: np.ndarray, faces: np.ndarray) -> str | None
 
 
 @nb.jit(nopython=True, cache=True)
-def _quickhull(points: np.ndarray, eps: float) -> np.ndarray:
+def _quickhull(points: np.ndarray, eps: float) -> tuple[np.ndarray, bool]:
     """Return the faces of the convex hull of points spanning a volume, wound outward, as indices into the points.
 
     Points within 'eps' of the plane of a face count as lying on it, so the hull keeps no vertex that only bulges out of
-    a face by rounding. Return no face if the points span no volume within 'eps'.
+    a face by rounding. Return no face if the points span no volume within 'eps'. The flag is False if rounding made the
+    faces seen by a point inconsistent at this 'eps', in which case no face is returned either.
     """
     n_points = len(points)
     faces_empty = np.empty((0, 3), dtype=np.int64)
     if n_points < 4:
-        return faces_empty
+        return faces_empty, True
 
     # Initial tetrahedron: the two points farthest apart along an axis, the point farthest from their line, and the
     # point farthest from the plane of the three
@@ -349,7 +350,7 @@ def _quickhull(points: np.ndarray, eps: float) -> np.ndarray:
         if points[i_hi, k] - points[i_lo, k] > span:
             i_0, i_1, span = i_lo, i_hi, points[i_hi, k] - points[i_lo, k]
     if span <= eps:
-        return faces_empty
+        return faces_empty, True
     axis = points[i_1] - points[i_0]
     axis /= np.sqrt(axis @ axis)
     i_2, dist_max = -1, eps
@@ -359,7 +360,7 @@ def _quickhull(points: np.ndarray, eps: float) -> np.ndarray:
         if dist > dist_max:
             i_2, dist_max = i, dist
     if i_2 < 0:
-        return faces_empty
+        return faces_empty, True
     normal = np.cross(points[i_1] - points[i_0], points[i_2] - points[i_0])
     normal /= np.sqrt(normal @ normal)
     i_3, dist_max = -1, eps
@@ -368,7 +369,7 @@ def _quickhull(points: np.ndarray, eps: float) -> np.ndarray:
         if dist > dist_max:
             i_3, dist_max = i, dist
     if i_3 < 0:
-        return faces_empty
+        return faces_empty, True
     if (points[i_3] - points[i_0]) @ normal > 0.0:
         i_1, i_2 = i_2, i_1
 
@@ -486,6 +487,9 @@ def _quickhull(points: np.ndarray, eps: float) -> np.ndarray:
             for l in range(3):
                 if faces_adjacent[j_f, l] >= 0 and faces[j_f, l] == b and faces[j_f, (l + 1) % 3] == a:
                     faces_adjacent[j_f, l] = i_f
+            # A vertex starting two horizon edges would leave a new face without a neighbour
+            if new_by_start[a] >= 0:
+                return faces_empty, False
             new_by_start[a] = i_f
         for i_h in range(n_horizon):
             i_f = new_faces[i_h]
@@ -540,7 +544,7 @@ def _quickhull(points: np.ndarray, eps: float) -> np.ndarray:
         if faces_is_alive[i_f]:
             faces_hull[n_alive] = faces[i_f]
             n_alive += 1
-    return faces_hull
+    return faces_hull, True
 
 
 @nb.jit(nopython=True, cache=True)
@@ -573,14 +577,20 @@ def _convex_hull_2d(points: np.ndarray, order: np.ndarray, eps: float) -> np.nda
 def get_convex_hull_faces(verts: np.ndarray) -> np.ndarray:
     """Return the faces of the convex hull of points spanning a volume, wound outward, as indices into the points.
 
-    A point within 1e-10 times the extent of the points of the plane of a face counts as lying on it. Return no face if
-    the points span no volume.
+    A point within 1e-10 times the extent of the points of the plane of a face counts as lying on it, or within a coarser
+    tolerance if rounding prevents building the hull at that one. Return no face if the points span no volume.
     """
     verts_centered = verts - verts.mean(axis=0)
     scale = np.abs(verts_centered).max(initial=0.0)
     if scale <= 0.0:
         return np.empty((0, 3), dtype=np.int64)
-    return _quickhull(np.ascontiguousarray(verts_centered / scale), 1e-10)
+    points = np.ascontiguousarray(verts_centered / scale)
+    eps = 1e-10
+    while True:
+        faces, is_valid = _quickhull(points, eps)
+        if is_valid:
+            return faces
+        eps *= 10.0
 
 
 def get_convex_polygon(points: np.ndarray) -> np.ndarray:
